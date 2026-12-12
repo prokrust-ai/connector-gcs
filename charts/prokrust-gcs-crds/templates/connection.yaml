@@ -1,0 +1,105 @@
+# This schema supplies the public CRD reference. Describe each named spec and status field.
+# Explain when to change a setting or what to check in status. Match release defaults, units,
+# and immutability. Generate the condition reference with the SDK exporter for this provider.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: gcsconnections.google.sources.prokrust.ai
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  group: google.sources.prokrust.ai
+  scope: Namespaced
+  names:
+    kind: GCSConnection
+    plural: gcsconnections
+    singular: gcsconnection
+  versions:
+    - name: v1beta1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          description: "Gives tables a connection to source objects in a Google Cloud Storage bucket and prefix."
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              description: "Choose these settings when you create the connection. To change them, create a new connection in the workspace."
+              type: object
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: Connection spec is immutable
+                - rule: "(!has(self.authMode) || self.authMode == 'serviceAccountKey') == has(self.credentialsSecretRef)"
+                  message: Choose a mounted service account key or workload impersonation
+              required: [bucket, prefix, bucketProjectNumber, expectedServiceAccountEmail]
+              properties:
+                placementTemplateRef:
+                  description: Selects the workspace placement template for the connector runtime when it needs specific node resources.
+                  type: object
+                  required: [name]
+                  properties:
+                    name: {description: Name of the placement template in the workspace policy., type: string, minLength: 1, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                authMode: {description: "Selects how the connector obtains a source token. Use serviceAccountKey for a mounted Google key or impersonation for GKE workload identity. Omission uses key-based authentication.", type: string, enum: [serviceAccountKey, impersonation]}
+                bucket: {description: "Names the Cloud Storage bucket that holds the source objects. Use a separate connection to read a different bucket.", type: string, minLength: 3, maxLength: 222, pattern: "^[a-z0-9][a-z0-9._-]*[a-z0-9]$"}
+                prefix: {description: "Limits the object names the connector can select. Set a prefix for a single export directory. An empty prefix allows the whole bucket within the reader’s IAM permissions.", type: string, maxLength: 1024}
+                bucketProjectNumber: {description: "Specifies the Google Cloud project number the connector expects to own the bucket. Use the owner’s numeric project number for a cross-project source.", type: string, pattern: "^[1-9][0-9]{0,19}$"}
+                expectedServiceAccountEmail: {description: "Identifies the Google service account allowed to read the source. Use the key owner’s email for key authentication or the target account’s email for impersonation.", type: string, minLength: 20, maxLength: 254, pattern: "^[a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*[.]iam[.]gserviceaccount[.]com$"}
+                credentialsSecretRef:
+                  description: "Selects a source key for serviceAccountKey authentication. Omit this reference when a workload impersonates the source service account."
+                  type: object
+                  required: [name]
+                  properties:
+                    name: {description: "Names the Secret in the workspace that contains service-account.json. Choose the Secret whose key belongs to the expected service account.", type: string, minLength: 1, maxLength: 253, pattern: "^[a-z0-9][a-z0-9.-]*[a-z0-9]$|^[a-z0-9]$"}
+            status:
+              description: "Reports the configuration and runtime last observed by the provider controller. Read it when a table cannot start a scan."
+              type: object
+              properties:
+                observedGeneration: {description: "The connection generation observed on the last full reconciliation. Compare it with metadata.generation. After a validation failure, also check each condition’s generation.", type: integer, format: int64}
+                configDigest: {description: "Identifies the resolved connection configuration. Compare the digest when checking which source configuration a runtime serves.", type: string}
+                resolvedConfigRefs:
+                  description: "Lists resolved configuration references. These controller versions publish an empty list. Check CredentialsValid for the outcome of credential reference validation."
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                rootUIDs:
+                  description: "Records the Kubernetes UIDs of the connection’s NetworkPolicy, Service, and Deployment. The controller uses these identities to verify ownership before changing or deleting resources."
+                  type: object
+                  additionalProperties: {type: string}
+                releasedEpoch: {description: "Admission epoch acknowledged after the controller removes the managed runtime resources. Inspect it when a disabled connection is being released.", type: integer, format: int64}
+                runtime:
+                  description: "Identifies the runtime endpoint and reports admission and readiness. Use it to distinguish a missing runtime from a pool closed to new scans."
+                  type: object
+                  properties:
+                    serviceName: {description: "Kubernetes Service name in the workspace that routes requests to the runtime pods.", type: string}
+                    serviceUID: {description: "UID of the runtime Service observed by the controller. Compare it when checking whether the Service was replaced.", type: string}
+                    deploymentUID: {description: "UID of the runtime Deployment. Compare it with the Deployment in the workspace when checking a rollout.", type: string}
+                    port: {description: "Service port for requests to the connector runtime. Use it with the Service name when checking endpoint routing.", type: integer, minimum: 1, maximum: 65535}
+                    providerId: {description: "Identifier of the provider serving this connection. Use it to confirm the controller selected the expected connector.", type: string}
+                    providerMajor: {description: "Major version of the deployed provider. Admission checks it against the requested release before accepting new scans.", type: integer, minimum: 0}
+                    protocolMajor: {description: "Connector protocol major version spoken by the runtime. Check it when diagnosing an incompatible client.", type: integer, minimum: 1}
+                    readyReplicas: {description: "Count of ready runtime pods with a release label that are not terminating. Check this when RuntimeReady is false.", type: integer, minimum: 0}
+                    releaseVersions:
+                      description: "Distinct release versions found on ready runtime pods. Inspect this list when a rollout still serves multiple versions."
+                      type: array
+                      items: {type: string}
+                    admissionEpoch: {description: "Current control epoch reported by the runtime pool. Compare epochs when investigating stale scan admission during a drain.", type: integer, format: int64}
+                    acceptsNewScans: {description: "Whether new scans may enter the runtime pool. Inspect this flag when pods are ready but new requests are blocked.", type: boolean}
+                conditions:
+                  description: "Controller observations about configuration, credential binding, runtime readiness, and admission. Read the entry for the question you need to answer."
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, reason, message, lastTransitionTime]
+                    properties:
+                      type: {description: "Names the observation. Use the type to find one condition regardless of list order.", type: string}
+                      status: {description: "Reports the boolean result. The shared controller writes True or False when it completes the check.", type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {description: "Machine-readable explanation for the current state. Use the reason to choose the next check.", type: string}
+                      message: {description: "Additional human-readable detail. The shared controller writes an empty message and supplies its explanation through reason.", type: string}
+                      observedGeneration: {description: "Connection generation evaluated for this condition. Compare it with metadata.generation before acting on the result.", type: integer, format: int64}
+                      lastTransitionTime: {description: "Time when the boolean status last changed. This can stay the same across reconciliations.", type: string, format: date-time}
